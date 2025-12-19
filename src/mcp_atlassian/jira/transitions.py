@@ -195,18 +195,23 @@ class TransitionsMixin(JiraClient, IssueOperationsProto, UsersOperationsProto):
             logger.debug(f"Fields: {fields_for_api}, Update: {update_for_api}")
 
             # Attempt to transition the issue using the appropriate method
-            if target_status_name:
-                # If we have a status name, use set_issue_status
-                logger.info(f"Using status name '{target_status_name}' for transition")
+            if target_status_name and not fields_for_api and not update_for_api:
+                # If we have a status name and no fields/updates, use set_issue_status
+                # This is the simple case without resolution or other fields
+                logger.info(f"Using status name '{target_status_name}' for transition (no fields)")
                 self.jira.set_issue_status(
                     issue_key=issue_key,
                     status_name=target_status_name,
-                    fields=fields_for_api,
-                    update=update_for_api,
+                    fields=None,
+                    update=None,
                 )
             else:
-                # If no status name is found, try direct transition ID method
-                logger.info(f"Using direct transition ID {normalized_transition_id}")
+                # Use the transitions API endpoint directly to support fields during transition
+                # This is required for fields like 'resolution' that can only be set during transition
+                logger.info(
+                    f"Using transitions API for transition ID {normalized_transition_id} with fields/updates"
+                )
+
                 # Convert to integer if it's a string that looks like an integer
                 if (
                     isinstance(normalized_transition_id, str)
@@ -214,23 +219,24 @@ class TransitionsMixin(JiraClient, IssueOperationsProto, UsersOperationsProto):
                 ):
                     normalized_transition_id = int(normalized_transition_id)
 
-                # Use set_issue_status_by_transition_id for direct ID transition
-                self.jira.set_issue_status_by_transition_id(
-                    issue_key=issue_key, transition_id=normalized_transition_id
-                )
+                # Build the transition payload
+                transition_payload: dict[str, Any] = {
+                    "transition": {"id": str(normalized_transition_id)}
+                }
 
-                # Apply fields and comments separately if needed
-                if fields_for_api or update_for_api:
-                    payload = {}
-                    if fields_for_api:
-                        payload["fields"] = fields_for_api
-                    if update_for_api:
-                        payload["update"] = update_for_api
+                # Add fields if provided
+                if fields_for_api:
+                    transition_payload["fields"] = fields_for_api
 
-                    if payload:
-                        base_url = self.jira.resource_url("issue")
-                        url = f"{base_url}/{issue_key}"
-                        self.jira.put(url, data=payload)
+                # Add update (for comments) if provided
+                if update_for_api:
+                    transition_payload["update"] = update_for_api
+
+                # Make the API call using the transitions endpoint
+                base_url = self.jira.resource_url("issue")
+                url = f"{base_url}/{issue_key}/transitions"
+                logger.debug(f"Transition payload: {transition_payload}")
+                self.jira.post(url, data=transition_payload)
 
             # Return the updated issue
             return self.get_issue(issue_key)
